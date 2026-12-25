@@ -16,7 +16,10 @@ public interface WildyLapGuideConfig extends Config
 	@ConfigSection(name = "Obstacles", description = "Obstacle highlights", position = 0)
 	String OBSTACLES = "obstacles";
 
-	@ConfigSection(name = "Loot", description = "Dispenser loot tracking", position = 1)
+	@ConfigSection(name = "Predictable obstacle", description = "Shows where the next obstacle will be on screen once you land", position = 1)
+	String PREDICTABLE = "predictable";
+
+	@ConfigSection(name = "Loot", description = "Dispenser loot tracking", position = 2)
 	String LOOT = "loot";
 
 	@Alpha
@@ -27,13 +30,6 @@ public interface WildyLapGuideConfig extends Config
 	}
 
 	@Alpha
-	@ConfigItem(keyName = "upcomingColor", name = "Next, not ready", description = "Color of the following step while you are still crossing an obstacle", section = OBSTACLES, position = 1)
-	default Color upcomingColor()
-	{
-		return new Color(200, 255, 0, 80);
-	}
-
-	@Alpha
 	@ConfigItem(keyName = "otherColor", name = "Other", description = "Color of every other obstacle", section = OBSTACLES, position = 2)
 	default Color otherColor()
 	{
@@ -41,10 +37,10 @@ public interface WildyLapGuideConfig extends Config
 	}
 
 	@Alpha
-	@ConfigItem(keyName = "dispenserColor", name = "Dispenser", description = "Color of the dispenser when it is time to tag it", section = OBSTACLES, position = 3)
+	@ConfigItem(keyName = "dispenserReadyColor", name = "Dispenser", description = "Color of the dispenser once the lap is done and it is ready to tag", section = OBSTACLES, position = 3)
 	default Color dispenserColor()
 	{
-		return new Color(0, 255, 0, 80);
+		return new Color(0, 120, 255, 100);
 	}
 
 	@Alpha
@@ -72,7 +68,20 @@ public interface WildyLapGuideConfig extends Config
 		return true;
 	}
 
-	@ConfigItem(keyName = "showInfoBox", name = "Show lap box", description = "Show the next step, laps, streak and loot value on screen", position = 2)
+	@ConfigItem(keyName = "predictableMode", name = "Predictable Obstacle Mode", description = "While you cross an obstacle, show a ghost of the next one where it will appear on screen once you land", section = PREDICTABLE, position = 0)
+	default boolean predictableMode()
+	{
+		return true;
+	}
+
+	@Alpha
+	@ConfigItem(keyName = "ghostColor", name = "Ghost color", description = "Color of the predicted obstacle", section = PREDICTABLE, position = 1)
+	default Color ghostColor()
+	{
+		return new Color(255, 0, 200, 90);
+	}
+
+	@ConfigItem(keyName = "showInfoBox", name = "Show lap box", description = "Show the next step, laps, streak and loot value on screen", position = 3)
 	default boolean showInfoBox()
 	{
 		return true;

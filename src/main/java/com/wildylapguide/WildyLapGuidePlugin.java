@@ -7,12 +7,14 @@ import java.util.Collection;
 import java.util.Collections;
 import java.util.EnumMap;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Set;
 import javax.inject.Inject;
 import javax.swing.SwingUtilities;
 import net.runelite.api.ChatMessageType;
 import net.runelite.api.Client;
+import net.runelite.api.Experience;
 import net.runelite.api.GameState;
 import net.runelite.api.ItemContainer;
 import net.runelite.api.MenuAction;
@@ -49,6 +51,7 @@ import net.runelite.client.ui.ClientToolbar;
 import net.runelite.client.ui.NavigationButton;
 import net.runelite.client.ui.overlay.OverlayManager;
 import net.runelite.client.util.ImageUtil;
+import net.runelite.client.util.QuantityFormatter;
 
 @PluginDescriptor(
 	name = "Wildy Lap Guide",
@@ -58,9 +61,13 @@ import net.runelite.client.util.ImageUtil;
 public class WildyLapGuidePlugin extends Plugin
 {
 	private static final String LOOT_KEY = "loot";
+	private static final String SESSION_KEY = "session";
+	private static final int PANEL_UPDATE_TICKS = 10;
 	private static final int COURSE_REGION = 11837;
 	private static final int FEE = 150_000;
 	private static final int NEAR_DISTANCE = 2;
+	/** Reaches from the far end of the pipe to where the ropeswing is used from. */
+	private static final int PIPE_EXIT_DISTANCE = 4;
 	/** Both pipe ends share an id, but only the southern one can be entered. */
 	private static final int PIPE_MIDDLE_Y = 3943;
 
@@ -107,6 +114,9 @@ public class WildyLapGuidePlugin extends Plugin
 	private ObstacleOverlay obstacleOverlay;
 
 	@Inject
+	private PredictedObstacleOverlay predictedObstacleOverlay;
+
+	@Inject
 	private LapBoxOverlay lapBoxOverlay;
 
 	@Inject
@@ -114,6 +124,8 @@ public class WildyLapGuidePlugin extends Plugin
 
 	private final Map<CourseStep, Set<TileObject>> objects = new EnumMap<>(CourseStep.class);
 	private final Set<TileObject> ladders = new HashSet<>();
+	private final Set<TileObject> pipeExits = new HashSet<>();
+	private final LandingTiles landingTiles = new LandingTiles();
 
 	private LapTracker tracker = new LapTracker(true);
 	private LootLog sessionLoot = new LootLog();
@@ -122,6 +134,8 @@ public class WildyLapGuidePlugin extends Plugin
 	private int lastCoins = -1;
 	private boolean loggedIn;
 	private String profileKey;
+	/** Session laps and falls at the last save, to notice when there is something new. */
+	private int savedProgress;
 
 	private LootPanel panel;
 	private NavigationButton navigationButton;
@@ -136,7 +150,6 @@ public class WildyLapGuidePlugin extends Plugin
 	protected void startUp()
 	{
 		tracker = new LapTracker(config.useDispenser());
-		sessionLoot = new LootLog();
 		lastAgilityXp = -1;
 		lastCoins = -1;
 
@@ -151,12 +164,13 @@ public class WildyLapGuidePlugin extends Plugin
 			.build();
 		clientToolbar.addNavigation(navigationButton);
 		overlayManager.add(obstacleOverlay);
+		overlayManager.add(predictedObstacleOverlay);
 		overlayManager.add(lapBoxOverlay);
 
 		clientThread.invokeLater(() ->
 		{
 			profileKey = configManager.getRSProfileKey();
-			loadLoot();
+			loadLogs();
 			loggedIn = client.getGameState() == GameState.LOGGED_IN;
 			if (loggedIn)
 			{
@@ -171,10 +185,12 @@ public class WildyLapGuidePlugin extends Plugin
 	protected void shutDown()
 	{
 		overlayManager.remove(obstacleOverlay);
+		overlayManager.remove(predictedObstacleOverlay);
 		overlayManager.remove(lapBoxOverlay);
 		clientToolbar.removeNavigation(navigationButton);
 		objects.clear();
 		ladders.clear();
+		pipeExits.clear();
 	}
 
 	@Subscribe
@@ -187,12 +203,32 @@ public class WildyLapGuidePlugin extends Plugin
 		}
 		WorldPoint location = player.getWorldLocation();
 		tracker.onTick(location.getX(), location.getY(), location.getPlane(), isNear(location, tracker.getNext()));
+		if (isNear(location, pipeExits, PIPE_EXIT_DISTANCE))
+		{
+			tracker.onNearPipeExit();
+		}
+
+		LapStats stats = tracker.getSession();
+		int progress = stats.laps + stats.totalFalls();
+		if (progress != savedProgress)
+		{
+			saveLogs();
+			updatePanel();
+		}
+		else if (tracker.getArea() != CourseArea.OUTSIDE && client.getTickCount() % PANEL_UPDATE_TICKS == 0)
+		{
+			updatePanel();
+		}
 	}
 
 	private boolean isNear(WorldPoint location, CourseStep step)
 	{
-		return step != null && getObjects(step).stream()
-			.anyMatch(object -> object.getWorldLocation().distanceTo(location) <= NEAR_DISTANCE);
+		return step != null && isNear(location, getObjects(step), NEAR_DISTANCE);
+	}
+
+	private static boolean isNear(WorldPoint location, Collection<TileObject> targets, int distance)
+	{
+		return targets.stream().anyMatch(object -> object.getWorldLocation().distanceTo(location) <= distance);
 	}
 
 	@Subscribe
@@ -249,7 +285,13 @@ public class WildyLapGuidePlugin extends Plugin
 		// Boosts and drains also fire this event, without changing the xp.
 		if (previous >= 0 && lastAgilityXp > previous)
 		{
-			tracker.onAgilityXp();
+			CourseStep finished = tracker.onAgilityXp();
+			tracker.countXp(lastAgilityXp - previous);
+			Player player = client.getLocalPlayer();
+			if (finished != null && player != null)
+			{
+				landingTiles.learn(finished, player.getWorldLocation());
+			}
 		}
 	}
 
@@ -302,7 +344,7 @@ public class WildyLapGuidePlugin extends Plugin
 			sessionLoot.add(name, itemId, quantity, ge, alch);
 			allTimeLoot.add(name, itemId, quantity, ge, alch);
 		});
-		saveLoot();
+		saveLogs();
 		updatePanel();
 	}
 
@@ -324,7 +366,7 @@ public class WildyLapGuidePlugin extends Plugin
 		{
 			sessionLoot.feesPaid += FEE;
 			allTimeLoot.feesPaid += FEE;
-			saveLoot();
+			saveLogs();
 			updatePanel();
 		}
 	}
@@ -337,6 +379,7 @@ public class WildyLapGuidePlugin extends Plugin
 			case LOADING:
 				objects.clear();
 				ladders.clear();
+				pipeExits.clear();
 				break;
 			case LOGGED_IN:
 				loggedIn = true;
@@ -347,11 +390,16 @@ public class WildyLapGuidePlugin extends Plugin
 				{
 					loggedIn = false;
 					tracker.onLogout();
+					if (profileKey != null)
+					{
+						saveLogs();
+					}
 				}
 				lastAgilityXp = -1;
 				lastCoins = -1;
 				objects.clear();
 				ladders.clear();
+				pipeExits.clear();
 				break;
 			default:
 				break;
@@ -370,20 +418,20 @@ public class WildyLapGuidePlugin extends Plugin
 
 		boolean firstProfile = profileKey == null;
 		profileKey = key;
-		if (firstProfile && allTimeLoot.rewards + allTimeLoot.feesPaid > 0)
+		if (firstProfile && !allTimeLoot.isEmpty())
 		{
-			// The profile was created by saving the loot already in memory, so keep it.
+			// The profile was created by saving the logs already in memory, so keep it.
 			return;
 		}
 		tracker = new LapTracker(config.useDispenser());
-		sessionLoot = new LootLog();
-		loadLoot();
+		loadLogs();
 	}
 
 	@Subscribe
 	public void onConfigChanged(ConfigChanged event)
 	{
-		if (!WildyLapGuideConfig.GROUP.equals(event.getGroup()) || LOOT_KEY.equals(event.getKey()))
+		if (!WildyLapGuideConfig.GROUP.equals(event.getGroup()) 
+			|| LOOT_KEY.equals(event.getKey()) || SESSION_KEY.equals(event.getKey()))
 		{
 			return;
 		}
@@ -411,8 +459,13 @@ public class WildyLapGuidePlugin extends Plugin
 		}
 
 		CourseStep step = CourseStep.forObject(id);
-		if (step == null || (step == CourseStep.PIPE && object.getWorldLocation().getY() > PIPE_MIDDLE_Y))
+		if (step == null)
 		{
+			return;
+		}
+		if (step == CourseStep.PIPE && object.getWorldLocation().getY() > PIPE_MIDDLE_Y)
+		{
+			pipeExits.add(object);
 			return;
 		}
 		objects.computeIfAbsent(step, k -> new HashSet<>()).add(object);
@@ -421,6 +474,7 @@ public class WildyLapGuidePlugin extends Plugin
 	private void onDespawned(TileObject object)
 	{
 		ladders.remove(object);
+		pipeExits.remove(object);
 		objects.values().forEach(set -> set.remove(object));
 	}
 
@@ -474,22 +528,34 @@ public class WildyLapGuidePlugin extends Plugin
 
 	private void resetSession()
 	{
-		tracker.resetSession();
 		sessionLoot = new LootLog();
+		tracker.setStats(sessionLoot.stats, allTimeLoot.stats);
+		saveLogs();
 		updatePanel();
 	}
 
 	private void resetAllTime()
 	{
 		allTimeLoot = new LootLog();
-		saveLoot();
+		tracker.setStats(sessionLoot.stats, allTimeLoot.stats);
+		saveLogs();
 		updatePanel();
 	}
 
-	private void loadLoot()
+	/** The session is saved too, so that it lasts until it is reset, whatever happens to the client. */
+	private void loadLogs()
+	{
+		allTimeLoot = load(LOOT_KEY);
+		sessionLoot = load(SESSION_KEY);
+		tracker.setStats(sessionLoot.stats, allTimeLoot.stats);
+		savedProgress = sessionLoot.stats.laps + sessionLoot.stats.totalFalls();
+		updatePanel();
+	}
+
+	private LootLog load(String key)
 	{
 		LootLog loaded = null;
-		String json = configManager.getRSProfileConfiguration(WildyLapGuideConfig.GROUP, LOOT_KEY);
+		String json = configManager.getRSProfileConfiguration(WildyLapGuideConfig.GROUP, key);
 		if (json != null)
 		{
 			try
@@ -501,23 +567,57 @@ public class WildyLapGuidePlugin extends Plugin
 				// Unreadable save: start over rather than fail to load the plugin.
 			}
 		}
-		allTimeLoot = loaded == null || loaded.items == null ? new LootLog() : loaded;
-		updatePanel();
+		return loaded == null || loaded.items == null || loaded.stats == null || loaded.stats.falls == null
+			? new LootLog() : loaded;
 	}
 
-	private void saveLoot()
+	private void saveLogs()
 	{
-		configManager.setRSProfileConfiguration(WildyLapGuideConfig.GROUP, LOOT_KEY, gson.toJson(allTimeLoot));
+		savedProgress = sessionLoot.stats.laps + sessionLoot.stats.totalFalls();
+		save(LOOT_KEY, allTimeLoot);
+		save(SESSION_KEY, sessionLoot);
+	}
+
+	private void save(String key, LootLog log)
+	{
+		String json = gson.toJson(log);
+		if (profileKey == null)
+		{
+			configManager.setRSProfileConfiguration(WildyLapGuideConfig.GROUP, key, json);
+		}
+		else
+		{
+			// Named explicitly, because RuneLite has already let go of the profile by the time a logout is noticed.
+			configManager.setConfiguration(WildyLapGuideConfig.GROUP, profileKey, key, json);
+		}
 	}
 
 	private void updatePanel()
 	{
 		LootValue type = config.lootValue();
-		LootPanel.Snapshot session = new LootPanel.Snapshot(sessionLoot, type, profit(sessionLoot),
-			tracker.perHour(profit(sessionLoot)));
-		LootPanel.Snapshot allTime = new LootPanel.Snapshot(allTimeLoot, type, profit(allTimeLoot), null);
+		LootPanel.Snapshot session = new LootPanel.Snapshot(sessionLoot, type, profit(sessionLoot), true, progress());
+		// Loot was tracked before time was, so an all time hourly profit would be wrong.
+		LootPanel.Snapshot allTime = new LootPanel.Snapshot(allTimeLoot, type, profit(allTimeLoot), false, Map.of());
 		LootPanel target = panel;
 		SwingUtilities.invokeLater(() -> target.update(session, allTime));
+	}
+
+	/** The rows about right now: the streak, and how far away the next level is. */
+	private Map<String, String> progress()
+	{
+		Map<String, String> rows = new LinkedHashMap<>();
+		rows.put("Current streak", tracker.getStreak() < 0 ? "?" : String.valueOf(tracker.getStreak()));
+
+		LapStats stats = allTimeLoot.stats;
+		int level = lastAgilityXp <= 0 ? Experience.MAX_VIRT_LEVEL : Experience.getLevelForXp(lastAgilityXp);
+		if (level < Experience.MAX_VIRT_LEVEL && stats.laps > 0 && stats.xp > 0)
+		{
+			long needed = Experience.getXpForLevel(level + 1) - lastAgilityXp;
+			long laps = (needed * stats.laps + stats.xp - 1) / stats.xp;
+			rows.put("Laps to level " + (level + 1), QuantityFormatter.formatNumber(laps));
+			rows.put("Time to level " + (level + 1), LootPanel.hours(needed * stats.courseTicks / stats.xp));
+		}
+		return rows;
 	}
 
 	long profit(LootLog log)
@@ -530,6 +630,11 @@ public class WildyLapGuidePlugin extends Plugin
 		return tracker;
 	}
 
+	LandingTiles getLandingTiles()
+	{
+		return landingTiles;
+	}
+
 	LootLog getSessionLoot()
 	{
 		return sessionLoot;
@@ -538,6 +643,11 @@ public class WildyLapGuidePlugin extends Plugin
 	Collection<TileObject> getObjects(CourseStep step)
 	{
 		return objects.getOrDefault(step, Collections.emptySet());
+	}
+
+	Collection<TileObject> getPipeExits()
+	{
+		return pipeExits;
 	}
 
 	Collection<TileObject> getLadders()

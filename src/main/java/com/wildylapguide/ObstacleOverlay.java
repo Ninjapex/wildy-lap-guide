@@ -46,21 +46,44 @@ class ObstacleOverlay extends Overlay
 			return null;
 		}
 
-		CourseStep highlighted = tracker.getHighlighted();
-		if (highlighted == null)
+		CourseStep next = tracker.getNext();
+		if (next == null)
 		{
 			return null;
+		}
+
+		// If the pipe is not loaded there is nothing to walk back to, so show the ropeswing as usual.
+		boolean walkingBack = tracker.isWalkingBack() && !plugin.getPipeExits().isEmpty();
+		if (walkingBack)
+		{
+			for (TileObject exit : plugin.getPipeExits())
+			{
+				draw(graphics, exit, config.nextColor());
+			}
 		}
 
 		for (CourseStep step : CourseStep.values())
 		{
 			Color color;
-			if (step == highlighted)
+			if (step == CourseStep.DISPENSER)
 			{
-				color = tracker.isCrossing() ? config.upcomingColor()
-					: step == CourseStep.DISPENSER ? config.dispenserColor() : config.nextColor();
+				// Only lit when it can be tagged. Before that, at most its ghost is shown.
+				if (next != CourseStep.DISPENSER)
+				{
+					continue;
+				}
+				color = config.dispenserColor();
 			}
-			else if (config.showOther() && step != CourseStep.DISPENSER)
+			else if (step == next && !walkingBack)
+			{
+				if (tracker.isCrossing() && config.predictableMode())
+				{
+					// Already on it, and the ghost shows where to go from here.
+					continue;
+				}
+				color = config.nextColor();
+			}
+			else if (config.showOther())
 			{
 				color = config.otherColor();
 			}

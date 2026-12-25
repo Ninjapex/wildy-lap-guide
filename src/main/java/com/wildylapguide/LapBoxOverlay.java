@@ -34,16 +34,18 @@ class LapBoxOverlay extends OverlayPanel
 			return null;
 		}
 
-		String step = inPit ? "Climb ladder" : tracker.getHighlighted().label;
+		String step = inPit ? "Climb ladder"
+			: tracker.isWalkingBack() ? "Back to pipe exit"
+			: tracker.getHighlighted().label;
 		panelComponent.getChildren().add(TitleComponent.builder()
 			.text(step)
 			.color(tracker.isCrossing() ? Color.YELLOW : Color.GREEN)
 			.build());
 		long profit = plugin.profit(plugin.getSessionLoot());
-		line("Laps", String.valueOf(tracker.getSessionLaps()));
+		line("Laps", String.valueOf(tracker.getSession().laps));
 		line("Streak", tracker.getStreak() < 0 ? "?" : String.valueOf(tracker.getStreak()));
 		line(config.includeFee() ? "Profit" : "Loot", QuantityFormatter.quantityToStackSize(profit));
-		line(config.includeFee() ? "Profit/hr" : "Loot/hr", QuantityFormatter.quantityToStackSize(tracker.perHour(profit)));
+		line(config.includeFee() ? "Profit/hr" : "Loot/hr", QuantityFormatter.quantityToStackSize(tracker.getSession().perHour(profit)));
 		return super.render(graphics);
 	}
 

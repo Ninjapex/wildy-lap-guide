@@ -22,7 +22,6 @@ class LapTracker
 	/** The xp drop and the chat message of one lap arrive within this many ticks of each other. */
 	private static final int SAME_LAP_TICKS = 10;
 	private static final int LOGOUT_STREAK_LOSS = 10;
-	private static final int TICKS_PER_HOUR = 6000;
 
 	private boolean useDispenser;
 	private final Set<CourseStep> clicked = EnumSet.noneOf(CourseStep.class);
@@ -34,6 +33,8 @@ class LapTracker
 	private boolean guessed;
 	private boolean crossing;
 	private boolean redeeming;
+	/** The pit ladder comes up on the far side of the ropeswing, so the player has to walk back round first. */
+	private boolean walkingBack;
 
 	private int tick;
 	private int lastLapTick = -SAME_LAP_TICKS;
@@ -44,9 +45,11 @@ class LapTracker
 	private int lastX;
 	private int lastY;
 
-	private int sessionLaps;
-	/** Ticks spent on the course this session, pit included. */
-	private int courseTicks;
+	/** When the current lap began, or -1 if its start was missed or it was interrupted. */
+	private int lapStartTick = -1;
+
+	private LapStats session = new LapStats();
+	private LapStats allTime = new LapStats();
 	/** Reward streak, or -1 while unknown. */
 	private int streak = -1;
 
@@ -72,15 +75,18 @@ class LapTracker
 				clicked.clear();
 				lastClicked = null;
 				streak = 0;
+				lapStartTick = -1;
 			}
 			return;
 		}
 		ticksOutside = 0;
-		courseTicks++;
+		session.courseTicks++;
+		allTime.courseTicks++;
 
 		if (area == CourseArea.DUNGEON)
 		{
 			onFail();
+			walkingBack = next == CourseStep.ROPESWING;
 			return;
 		}
 
@@ -94,7 +100,7 @@ class LapTracker
 		{
 			crossing = false;
 		}
-		else if (!crossing && nearNext && next != CourseStep.DISPENSER && clicked.contains(next) && ticksIdle < IDLE_TICKS)
+		else if (!crossing && !walkingBack && nearNext && next != CourseStep.DISPENSER && clicked.contains(next) && ticksIdle < IDLE_TICKS)
 		{
 			crossing = true;
 		}
@@ -119,12 +125,18 @@ class LapTracker
 			clicked.clear();
 			setNext(CourseStep.PIPE);
 			guessed = false;
+			lapStartTick = -1;
 		}
 	}
 
 	void onClick(CourseStep step)
 	{
 		redeeming = false;
+		if (step == CourseStep.PIPE && next == CourseStep.ROPESWING && area != CourseArea.START)
+		{
+			// The far end of the pipe cannot be entered, clicking it only walks the player back to the ropeswing.
+			return;
+		}
 		lastClicked = step;
 		clicked.add(step);
 		ticksIdle = 0;
@@ -135,27 +147,41 @@ class LapTracker
 		}
 	}
 
+	/** The player is on the side the ropeswing is used from. */
+	void onNearPipeExit()
+	{
+		walkingBack = false;
+	}
+
 	/** Redeeming tickets gives Agility xp that must not be mistaken for an obstacle. */
 	void onRedeemClicked()
 	{
 		redeeming = true;
 	}
 
-	void onAgilityXp()
+	/** @return the obstacle this finished, or null if the xp came from something else */
+	CourseStep onAgilityXp()
 	{
 		if (next == null || redeeming || area == CourseArea.OUTSIDE)
 		{
-			return;
+			return null;
 		}
 
+		CourseStep finished = null;
 		if (clicked.contains(next) && next != CourseStep.DISPENSER)
 		{
-			complete(next);
+			finished = next;
 		}
 		else if (lastClicked == CourseStep.PIPE || (guessed && lastClicked != null && lastClicked != CourseStep.DISPENSER))
 		{
-			complete(lastClicked);
+			finished = lastClicked;
 		}
+
+		if (finished != null)
+		{
+			complete(finished);
+		}
+		return finished;
 	}
 
 	/** The game announced a finished lap, which is always right whatever was tracked so far. */
@@ -167,6 +193,8 @@ class LapTracker
 	void onStreakMessage(int value)
 	{
 		streak = value;
+		session.bestStreak = Math.max(session.bestStreak, value);
+		allTime.bestStreak = Math.max(allTime.bestStreak, value);
 		lapDone();
 	}
 
@@ -181,9 +209,11 @@ class LapTracker
 	void onFail()
 	{
 		crossing = false;
-		if (next != null)
+		// Removing the click makes sure one fall is only counted once.
+		if (next != null && clicked.remove(next))
 		{
-			clicked.remove(next);
+			session.addFall(next);
+			allTime.addFall(next);
 		}
 	}
 
@@ -194,13 +224,24 @@ class LapTracker
 			streak = Math.max(0, streak - LOGOUT_STREAK_LOSS);
 		}
 		crossing = false;
+		lapStartTick = -1;
 		clicked.clear();
 	}
 
-	void resetSession()
+	/** Sets the totals to add to, which belong to the saved logs. */
+	void setStats(LapStats session, LapStats allTime)
 	{
-		sessionLaps = 0;
-		courseTicks = 0;
+		this.session = session;
+		this.allTime = allTime;
+	}
+
+	void countXp(int gained)
+	{
+		if (area != CourseArea.OUTSIDE && !redeeming)
+		{
+			session.xp += gained;
+			allTime.xp += gained;
+		}
 	}
 
 	void setUseDispenser(boolean useDispenser)
@@ -210,12 +251,6 @@ class LapTracker
 		{
 			setNext(CourseStep.PIPE);
 		}
-	}
-
-	/** @return the hourly rate of an amount earned this session, or 0 during the first minute */
-	long perHour(long amount)
-	{
-		return courseTicks < TICKS_PER_HOUR / 60 ? 0 : amount * TICKS_PER_HOUR / courseTicks;
 	}
 
 	private void onDispenserTagged()
@@ -249,7 +284,14 @@ class LapTracker
 			return;
 		}
 		lastLapTick = tick;
-		sessionLaps++;
+		session.laps++;
+		allTime.laps++;
+		if (lapStartTick >= 0)
+		{
+			session.addTimedLap(tick - lapStartTick);
+			allTime.addTimedLap(tick - lapStartTick);
+		}
+		lapStartTick = tick;
 		guessed = false;
 		// Keep an early click on the next step, players often queue it while climbing.
 		clicked.retainAll(EnumSet.of(CourseStep.DISPENSER, CourseStep.PIPE));
@@ -260,6 +302,7 @@ class LapTracker
 	{
 		next = step;
 		crossing = false;
+		walkingBack = false;
 		ticksTagging = 0;
 		ticksAtStart = 0;
 	}
@@ -297,7 +340,7 @@ class LapTracker
 		return next;
 	}
 
-	/** The step to highlight: while crossing an obstacle, that is already the one after it. */
+	/** The step to look at: while crossing an obstacle, that is already the one after it. */
 	CourseStep getHighlighted()
 	{
 		if (next == null || !crossing)
@@ -312,9 +355,15 @@ class LapTracker
 		return crossing;
 	}
 
-	int getSessionLaps()
+	/** Whether to head for the far end of the pipe before trying the ropeswing again. */
+	boolean isWalkingBack()
 	{
-		return sessionLaps;
+		return walkingBack;
+	}
+
+	LapStats getSession()
+	{
+		return session;
 	}
 
 	int getStreak()
