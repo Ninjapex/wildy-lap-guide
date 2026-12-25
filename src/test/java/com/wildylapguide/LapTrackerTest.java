@@ -280,6 +280,7 @@ public class LapTrackerTest
 		assertEquals(0, session.timedLaps);
 
 		ticks(100, 3003, 3935, false);
+		assertEquals(100, tracker.getLapTicks());
 		tracker.onStreakMessage(2);
 		assertEquals(100, session.bestLapTicks);
 		ticks(120, 3003, 3935, false);
@@ -289,6 +290,7 @@ public class LapTrackerTest
 
 		// A world hop interrupts the lap, but keeps everything counted so far.
 		tracker.onLogout();
+		assertEquals(-1, tracker.getLapTicks());
 		ticks(50, 3003, 3935, false);
 		tracker.onStreakMessage(1);
 		assertEquals(4, session.laps);

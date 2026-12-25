@@ -1,6 +1,8 @@
 package com.wildylapguide;
 
 import java.awt.Color;
+import java.util.EnumSet;
+import java.util.Set;
 import net.runelite.client.config.Alpha;
 import net.runelite.client.config.Config;
 import net.runelite.client.config.ConfigGroup;
@@ -81,21 +83,39 @@ public interface WildyLapGuideConfig extends Config
 		return new Color(255, 0, 200, 90);
 	}
 
-	@ConfigItem(keyName = "showInfoBox", name = "Show lap box", description = "Show the next step, laps, streak and loot value on screen", position = 3)
+	@ConfigItem(keyName = "showInfoBox", name = "Show lap box", description = "Show the next step and your progress on screen", position = 3)
 	default boolean showInfoBox()
 	{
 		return true;
 	}
 
-	@ConfigItem(keyName = "lootValue", name = "Value loot by", description = "Price used for loot values", section = LOOT, position = 0)
+	@ConfigItem(keyName = "lapBoxRows", name = "Lap box rows", description = "What to show in the lap box. Hold Ctrl to pick more than one", position = 4)
+	default Set<LapBoxRow> lapBoxRows()
+	{
+		return EnumSet.allOf(LapBoxRow.class);
+	}
+
+	@ConfigItem(keyName = "lootValue", name = "Value loot by", description = "Price used for loot values. Automatic uses High Alchemy for ironmen and the Grand Exchange for everyone else", section = LOOT, position = 0)
 	default LootValue lootValue()
 	{
-		return LootValue.GRAND_EXCHANGE;
+		return LootValue.AUTOMATIC;
 	}
 
 	@ConfigItem(keyName = "includeFee", name = "Subtract entry fee", description = "Subtract each 150,000 coin fee you pay from the profit", section = LOOT, position = 1)
 	default boolean includeFee()
 	{
 		return true;
+	}
+
+	@ConfigItem(keyName = "includeDeaths", name = "Subtract deaths", description = "Subtract the unbanked loot you were carrying when you died in the Wilderness from the profit", section = LOOT, position = 2)
+	default boolean includeDeaths()
+	{
+		return true;
+	}
+
+	@ConfigItem(keyName = "unbankedWarning", name = "Unbanked warning", description = "Turn the unbanked loot red in the lap box from this many coins. 0 turns it off", section = LOOT, position = 3)
+	default int unbankedWarning()
+	{
+		return 500_000;
 	}
 }

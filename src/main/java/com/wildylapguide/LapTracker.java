@@ -361,6 +361,12 @@ class LapTracker
 		return walkingBack;
 	}
 
+	/** @return ticks since the current lap began, or -1 if its start was missed */
+	int getLapTicks()
+	{
+		return lapStartTick < 0 ? -1 : tick - lapStartTick;
+	}
+
 	LapStats getSession()
 	{
 		return session;

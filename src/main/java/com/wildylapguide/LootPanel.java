@@ -87,6 +87,7 @@ class LootPanel extends PluginPanel
 
 			loot.put("Rewards", number(log.rewards));
 			loot.put("Fees paid", number(log.feesPaid));
+			loot.put("Lost on death", number(log.lost(type)));
 			if (profitRate)
 			{
 				loot.put("Profit per hour", number(stats.perHour(profit)));
@@ -173,7 +174,7 @@ class LootPanel extends PluginPanel
 		return QuantityFormatter.formatNumber(value);
 	}
 
-	private static String minutes(int ticks)
+	static String minutes(int ticks)
 	{
 		long seconds = Math.round(ticks * 0.6);
 		return ticks == 0 ? "-" : String.format("%d:%02d", seconds / 60, seconds % 60);

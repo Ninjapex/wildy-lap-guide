@@ -17,6 +17,9 @@ class LootLog
 	Map<String, Entry> items = new LinkedHashMap<>();
 	int rewards;
 	long feesPaid;
+	/** Loot that was still being carried when the player died in the Wilderness. */
+	long lostGeValue;
+	long lostAlchValue;
 	LapStats stats = new LapStats();
 
 	boolean isEmpty()
@@ -32,6 +35,17 @@ class LootLog
 		entry.quantity += quantity;
 		entry.geValue += geValue;
 		entry.alchValue += alchValue;
+	}
+
+	void addLost(LootLog carried)
+	{
+		lostGeValue += carried.value(LootValue.GRAND_EXCHANGE);
+		lostAlchValue += carried.value(LootValue.HIGH_ALCHEMY);
+	}
+
+	long lost(LootValue type)
+	{
+		return type == LootValue.HIGH_ALCHEMY ? lostAlchValue : lostGeValue;
 	}
 
 	long value(LootValue type)

@@ -22,6 +22,7 @@ import net.runelite.api.Player;
 import net.runelite.api.Skill;
 import net.runelite.api.TileObject;
 import net.runelite.api.coords.WorldPoint;
+import net.runelite.api.events.ActorDeath;
 import net.runelite.api.events.ChatMessage;
 import net.runelite.api.events.DecorativeObjectDespawned;
 import net.runelite.api.events.DecorativeObjectSpawned;
@@ -36,9 +37,12 @@ import net.runelite.api.events.MenuOptionClicked;
 import net.runelite.api.events.StatChanged;
 import net.runelite.api.events.WallObjectDespawned;
 import net.runelite.api.events.WallObjectSpawned;
+import net.runelite.api.events.WidgetLoaded;
+import net.runelite.api.gameval.InterfaceID;
 import net.runelite.api.gameval.InventoryID;
 import net.runelite.api.gameval.ItemID;
 import net.runelite.api.gameval.ObjectID;
+import net.runelite.api.gameval.VarbitID;
 import net.runelite.client.callback.ClientThread;
 import net.runelite.client.config.ConfigManager;
 import net.runelite.client.eventbus.Subscribe;
@@ -62,6 +66,7 @@ public class WildyLapGuidePlugin extends Plugin
 {
 	private static final String LOOT_KEY = "loot";
 	private static final String SESSION_KEY = "session";
+	private static final String UNBANKED_KEY = "unbanked";
 	private static final int PANEL_UPDATE_TICKS = 10;
 	private static final int COURSE_REGION = 11837;
 	private static final int FEE = 150_000;
@@ -130,6 +135,8 @@ public class WildyLapGuidePlugin extends Plugin
 	private LapTracker tracker = new LapTracker(true);
 	private LootLog sessionLoot = new LootLog();
 	private LootLog allTimeLoot = new LootLog();
+	/** Dispenser loot received since a bank was last opened. */
+	private LootLog unbankedLoot = new LootLog();
 	private int lastAgilityXp = -1;
 	private int lastCoins = -1;
 	private boolean loggedIn;
@@ -343,9 +350,36 @@ public class WildyLapGuidePlugin extends Plugin
 			long alch = itemId < 0 ? 0 : (long) itemManager.getItemComposition(itemId).getHaPrice() * quantity;
 			sessionLoot.add(name, itemId, quantity, ge, alch);
 			allTimeLoot.add(name, itemId, quantity, ge, alch);
+			unbankedLoot.add(name, itemId, quantity, ge, alch);
 		});
 		saveLogs();
 		updatePanel();
+	}
+
+	@Subscribe
+	public void onWidgetLoaded(WidgetLoaded event)
+	{
+		int group = event.getGroupId();
+		if ((group == InterfaceID.BANKMAIN || group == InterfaceID.BANK_DEPOSITBOX) && !unbankedLoot.items.isEmpty())
+		{
+			unbankedLoot = new LootLog();
+			saveLogs();
+			updatePanel();
+		}
+	}
+
+	@Subscribe
+	public void onActorDeath(ActorDeath event)
+	{
+		boolean inWilderness = tracker.getArea() != CourseArea.OUTSIDE || client.getVarbitValue(VarbitID.INSIDE_WILDERNESS) == 1;
+		if (event.getActor() == client.getLocalPlayer() && inWilderness && !unbankedLoot.items.isEmpty())
+		{
+			sessionLoot.addLost(unbankedLoot);
+			allTimeLoot.addLost(unbankedLoot);
+			unbankedLoot = new LootLog();
+			saveLogs();
+			updatePanel();
+		}
 	}
 
 	/** The fee has no reliable message, but it is the only thing here that takes exactly 150,000 coins. */
@@ -431,7 +465,7 @@ public class WildyLapGuidePlugin extends Plugin
 	public void onConfigChanged(ConfigChanged event)
 	{
 		if (!WildyLapGuideConfig.GROUP.equals(event.getGroup()) 
-			|| LOOT_KEY.equals(event.getKey()) || SESSION_KEY.equals(event.getKey()))
+			|| LOOT_KEY.equals(event.getKey()) || SESSION_KEY.equals(event.getKey()) || UNBANKED_KEY.equals(event.getKey()))
 		{
 			return;
 		}
@@ -547,6 +581,7 @@ public class WildyLapGuidePlugin extends Plugin
 	{
 		allTimeLoot = load(LOOT_KEY);
 		sessionLoot = load(SESSION_KEY);
+		unbankedLoot = load(UNBANKED_KEY);
 		tracker.setStats(sessionLoot.stats, allTimeLoot.stats);
 		savedProgress = sessionLoot.stats.laps + sessionLoot.stats.totalFalls();
 		updatePanel();
@@ -576,6 +611,7 @@ public class WildyLapGuidePlugin extends Plugin
 		savedProgress = sessionLoot.stats.laps + sessionLoot.stats.totalFalls();
 		save(LOOT_KEY, allTimeLoot);
 		save(SESSION_KEY, sessionLoot);
+		save(UNBANKED_KEY, unbankedLoot);
 	}
 
 	private void save(String key, LootLog log)
@@ -594,7 +630,7 @@ public class WildyLapGuidePlugin extends Plugin
 
 	private void updatePanel()
 	{
-		LootValue type = config.lootValue();
+		LootValue type = lootValue();
 		LootPanel.Snapshot session = new LootPanel.Snapshot(sessionLoot, type, profit(sessionLoot), true, progress());
 		// Loot was tracked before time was, so an all time hourly profit would be wrong.
 		LootPanel.Snapshot allTime = new LootPanel.Snapshot(allTimeLoot, type, profit(allTimeLoot), false, Map.of());
@@ -606,6 +642,7 @@ public class WildyLapGuidePlugin extends Plugin
 	private Map<String, String> progress()
 	{
 		Map<String, String> rows = new LinkedHashMap<>();
+		rows.put("Unbanked loot", QuantityFormatter.formatNumber(getUnbankedValue()));
 		rows.put("Current streak", tracker.getStreak() < 0 ? "?" : String.valueOf(tracker.getStreak()));
 
 		LapStats stats = allTimeLoot.stats;
@@ -622,7 +659,23 @@ public class WildyLapGuidePlugin extends Plugin
 
 	long profit(LootLog log)
 	{
-		return log.value(config.lootValue()) - (config.includeFee() ? log.feesPaid : 0);
+		LootValue type = lootValue();
+		return log.value(type) - (config.includeFee() ? log.feesPaid : 0) - (config.includeDeaths() ? log.lost(type) : 0);
+	}
+
+	long getUnbankedValue()
+	{
+		return unbankedLoot.value(lootValue());
+	}
+
+	private LootValue lootValue()
+	{
+		LootValue chosen = config.lootValue();
+		if (chosen != LootValue.AUTOMATIC)
+		{
+			return chosen;
+		}
+		return client.getVarbitValue(VarbitID.IRONMAN) == 0 ? LootValue.GRAND_EXCHANGE : LootValue.HIGH_ALCHEMY;
 	}
 
 	LapTracker getTracker()

@@ -3,6 +3,7 @@ package com.wildylapguide;
 import java.awt.Color;
 import java.awt.Dimension;
 import java.awt.Graphics2D;
+import java.util.Set;
 import javax.inject.Inject;
 import net.runelite.client.ui.overlay.OverlayPanel;
 import net.runelite.client.ui.overlay.OverlayPosition;
@@ -41,16 +42,56 @@ class LapBoxOverlay extends OverlayPanel
 			.text(step)
 			.color(tracker.isCrossing() ? Color.YELLOW : Color.GREEN)
 			.build());
-		long profit = plugin.profit(plugin.getSessionLoot());
-		line("Laps", String.valueOf(tracker.getSession().laps));
-		line("Streak", tracker.getStreak() < 0 ? "?" : String.valueOf(tracker.getStreak()));
-		line(config.includeFee() ? "Profit" : "Loot", QuantityFormatter.quantityToStackSize(profit));
-		line(config.includeFee() ? "Profit/hr" : "Loot/hr", QuantityFormatter.quantityToStackSize(tracker.getSession().perHour(profit)));
+		Set<LapBoxRow> rows = config.lapBoxRows();
+		for (LapBoxRow row : LapBoxRow.values())
+		{
+			if (rows.contains(row))
+			{
+				addRow(row, tracker);
+			}
+		}
 		return super.render(graphics);
 	}
 
-	private void line(String left, String right)
+	private void addRow(LapBoxRow row, LapTracker tracker)
 	{
-		panelComponent.getChildren().add(LineComponent.builder().left(left).right(right).build());
+		LapStats stats = tracker.getSession();
+		String value;
+		Color color = Color.WHITE;
+		switch (row)
+		{
+			case LAPS:
+				value = String.valueOf(stats.laps);
+				break;
+			case STREAK:
+				value = tracker.getStreak() < 0 ? "?" : String.valueOf(tracker.getStreak());
+				break;
+			case LAP_TIME:
+				value = tracker.getLapTicks() < 0 ? "-" : LootPanel.minutes(tracker.getLapTicks());
+				break;
+			case PROFIT:
+				value = coins(plugin.profit(plugin.getSessionLoot()));
+				break;
+			case PROFIT_PER_HOUR:
+				value = coins(stats.perHour(plugin.profit(plugin.getSessionLoot())));
+				break;
+			case XP_PER_HOUR:
+				value = coins(stats.perHour(stats.xp));
+				break;
+			default:
+				long unbanked = plugin.getUnbankedValue();
+				value = coins(unbanked);
+				if (config.unbankedWarning() > 0 && unbanked >= config.unbankedWarning())
+				{
+					color = Color.RED;
+				}
+				break;
+		}
+		panelComponent.getChildren().add(LineComponent.builder().left(row.label).right(value).rightColor(color).build());
+	}
+
+	private static String coins(long amount)
+	{
+		return QuantityFormatter.quantityToStackSize(amount);
 	}
 }
